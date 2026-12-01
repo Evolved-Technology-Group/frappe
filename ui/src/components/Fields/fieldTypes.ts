@@ -1,9 +1,9 @@
-import type { Component } from "vue";
+import { defineAsyncComponent, type Component } from "vue";
 import { setScoped } from "../../utils/scopedRegistry";
 import AutocompleteField from "./AutocompleteField.vue";
 import ButtonField from "./ButtonField.vue";
 import CheckField from "./CheckField.vue";
-import CodeEditorField from "./CodeEditorField.vue";
+import ColorField from "./ColorField.vue";
 import DateField from "./DateField.vue";
 import DatetimeField from "./DatetimeField.vue";
 import DurationField from "./DurationField.vue";
@@ -72,7 +72,7 @@ registerFieldType("Time", TimeField);
 
 // One numeric control formats per fieldtype with lib defaults; apps register
 // their own for site-accurate settings (see formatNumber.ts).
-for (const t of ["Int", "Float", "Currency", "Percent"]) {
+for (const t of ["Int", "Long Int", "Float", "Currency", "Percent"]) {
   registerFieldType(t, NumberField);
 }
 
@@ -82,7 +82,10 @@ for (const t of ["Small Text", "Text", "Long Text"]) {
 }
 
 // Code-family types share one CodeEditorField (CodeMirror 6 writer + sanitized
-// preview), with the language derived from the fieldtype/options.
+// preview), with the language derived from the fieldtype/options. Loaded lazily:
+// CodeMirror is heavy, and it's the only field pulling `frappe-ui/code-editor`.
+const CodeEditorField = defineAsyncComponent(() => import("./CodeEditorField.vue"));
+
 for (const t of ["Code", "JSON", "Markdown Editor", "HTML Editor"]) {
   registerFieldType(t, CodeEditorField);
 }
@@ -94,8 +97,7 @@ registerFieldType("HTML", HtmlField);
 
 registerFieldType("Password", PasswordField);
 
-// `Color` is intentionally absent — falls back to a text box until frappe-ui
-// ships a color primitive (see plans/fieldtypes-remaining.md).
+registerFieldType("Color", ColorField);
 registerFieldType("Autocomplete", AutocompleteField);
 registerFieldType("Rating", RatingField);
 registerFieldType("Duration", DurationField);

@@ -122,7 +122,7 @@ def emit_via_redis(event, message, room):
 		)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["GET"], rate_limit=None)  # nosemgrep
 def has_permission(doctype: str, name: str, ptype: str = "read") -> bool:
 	frappe.has_permission(doctype, doc=name, ptype=ptype, throw=True)
 	return True
@@ -132,21 +132,22 @@ SOCKETIO_SECRET_KEY = "socketio_auth_secret"
 
 
 def get_socketio_secret():
-	"""Generate socket.io secret and store in redis"""
+	"""Read the shared realtime secret, and make it if it is not there yet.
+
+	nx: the first writer wins, thus two processes cannot store two secrets and refuse
+	each other's clients. The realtime server writes the key the same way."""
 
 	from frappe.utils.background_jobs import get_redis_connection_without_auth
 
 	r = get_redis_connection_without_auth()
 	secret = r.get(SOCKETIO_SECRET_KEY)
-	if secret:
-		return secret.decode()
-
-	secret = frappe.generate_hash(length=32)
-	r.set(SOCKETIO_SECRET_KEY, secret)
-	return secret
+	if secret is None:
+		r.set(SOCKETIO_SECRET_KEY, frappe.generate_hash(length=32), nx=True)
+		secret = r.get(SOCKETIO_SECRET_KEY)
+	return secret.decode()
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["GET"], rate_limit=None)  # nosemgrep
 def get_user_info():
 	user_type = frappe.session.data.user_type
 	trusted_secret = get_socketio_secret()
@@ -235,7 +236,7 @@ def publish_to_room(room: str, event: str, message: dict | None = None, *, after
 # Handler-authoring surface, exposed lazily so the publish helpers above stay
 # import-light. ``Socket`` pulls in the server stack (socketio, via auth); resolving
 # it only on access keeps ``from frappe.realtime import publish_realtime`` (web
-# process) from importing socketio/gevent.
+# process) from importing socketio.
 def __getattr__(name: str) -> object:
 	if name == "realtime":
 		from frappe.realtime.registry import realtime

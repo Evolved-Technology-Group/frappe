@@ -1,4 +1,5 @@
 # imports - standard imports
+import getpass
 import os
 import shutil
 import sys
@@ -11,7 +12,7 @@ import click
 import frappe
 from frappe.commands import get_site, pass_context
 from frappe.exceptions import SiteNotSpecifiedError
-from frappe.utils import CallbackManager
+from frappe.utils import CallbackManager, get_user_by_email
 from frappe.utils.bench_helper import CliCtxObj
 
 
@@ -191,12 +192,24 @@ def new_site(
 	default=False,
 	help="Ignore the validations and downgrade warnings. This action is not recommended",
 )
-@click.option("--encryption-key", help="Backup encryption key")
+@click.option(
+	"--encryption-key",
+	envvar="FRAPPE_BACKUP_ENCRYPTION_KEY",
+	show_envvar=True,
+	help="Backup encryption key",
+)
+@click.option(
+	"--non-interactive",
+	is_flag=True,
+	default=False,
+	help="Fail instead of prompting for a missing encryption key",
+)
 @pass_context
 def restore(
 	context: CliCtxObj,
 	sql_file_path,
 	encryption_key=None,
+	non_interactive=False,
 	db_root_username=None,
 	db_root_password=None,
 	db_name=None,
@@ -219,6 +232,7 @@ def restore(
 			site=site,
 			sql_file_path=sql_file_path,
 			encryption_key=encryption_key,
+			non_interactive=non_interactive,
 			db_root_username=db_root_username,
 			db_root_password=db_root_password,
 			verbose=context.verbose or verbose,
@@ -235,6 +249,7 @@ def _restore(
 	site=None,
 	sql_file_path=None,
 	encryption_key=None,
+	non_interactive=False,
 	db_root_username=None,
 	db_root_password=None,
 	verbose=None,
@@ -247,7 +262,8 @@ def _restore(
 	from pathlib import Path
 
 	from frappe.installer import extract_files
-	from frappe.utils.backups import decrypt_backup, get_or_generate_backup_encryption_key
+	from frappe.utils import get_bench_relative_path
+	from frappe.utils.backups import decrypt_backup
 
 	# Check for the backup file in the backup directory, as well as the main bench directory
 	dirs = (f"{site}/private/backups", "..")
@@ -263,11 +279,7 @@ def _restore(
 			click.secho(f"File {sql_file_path} not found.", fg="red")
 			sys.exit(1)
 
-	err, out = frappe.utils.execute_in_shell(f"file {sql_file_path}", check_exit_code=True)
-	if err:
-		click.secho("Failed to detect type of backup file", fg="red")
-		sys.exit(1)
-	is_encrypted = "AES" in out.decode().split(":")[-1].strip()
+	is_encrypted = _is_encrypted(sql_file_path)
 
 	# ---- Progress reporting: total = 2 mandatory (locate + restore) + optional phases
 
@@ -284,11 +296,8 @@ def _restore(
 	click.secho(f"      {os.path.basename(sql_file_path)} ({backup_size})", fg="green")
 
 	if is_encrypted:
-		if encryption_key:
-			_phase("Decrypting backup (using provided key)", colour="yellow")
-		else:
-			_phase("Decrypting backup (using site config key)", colour="yellow")
-			encryption_key = get_or_generate_backup_encryption_key()
+		_phase("Decrypting backup", colour="yellow")
+		encryption_key = _get_encryption_key(provided_key=encryption_key, non_interactive=non_interactive)
 
 		with decrypt_backup(sql_file_path, encryption_key):
 			# Rollback on unsuccessful decryption
@@ -325,7 +334,8 @@ def _restore(
 	# the site dir, so no post-extract os.remove() is needed here.
 	if with_public_files:
 		_phase("Restoring public files")
-		if encryption_key:
+		with_public_files = get_bench_relative_path(with_public_files)
+		if encryption_key and _is_encrypted(with_public_files):
 			with decrypt_backup(with_public_files, encryption_key):
 				extract_files(site, with_public_files)
 		else:
@@ -333,7 +343,8 @@ def _restore(
 
 	if with_private_files:
 		_phase("Restoring private files")
-		if encryption_key:
+		with_private_files = get_bench_relative_path(with_private_files)
+		if encryption_key and _is_encrypted(with_private_files):
 			with decrypt_backup(with_private_files, encryption_key):
 				extract_files(site, with_private_files)
 		else:
@@ -405,11 +416,22 @@ def restore_backup(
 	type=click.Path(exists=True, dir_okay=False, resolve_path=True),
 )
 @click.option("--verbose", "-v", is_flag=True)
-@click.option("--encryption-key", help="Backup encryption key")
+@click.option(
+	"--encryption-key",
+	envvar="FRAPPE_BACKUP_ENCRYPTION_KEY",
+	show_envvar=True,
+	help="Backup encryption key",
+)
+@click.option(
+	"--non-interactive",
+	is_flag=True,
+	default=False,
+	help="Fail instead of prompting for a missing encryption key",
+)
 @pass_context
-def partial_restore(context: CliCtxObj, sql_file_path, verbose, encryption_key=None):
+def partial_restore(context: CliCtxObj, sql_file_path, verbose, encryption_key=None, non_interactive=False):
 	from frappe.installer import is_partial, partial_restore
-	from frappe.utils.backups import decrypt_backup, get_or_generate_backup_encryption_key
+	from frappe.utils.backups import decrypt_backup
 
 	site = get_site(context)
 	verbose = context.verbose or verbose
@@ -420,19 +442,8 @@ def partial_restore(context: CliCtxObj, sql_file_path, verbose, encryption_key=N
 		click.secho("Partial restore is not supported for SQLite databases", fg="red")
 		sys.exit(1)
 
-	err, out = frappe.utils.execute_in_shell(f"file {sql_file_path}", check_exit_code=True)
-	if err:
-		click.secho("Failed to detect type of backup file", fg="red")
-		sys.exit(1)
-
-	if "cipher" in out.decode().split(":")[-1].strip():
-		if encryption_key:
-			click.secho("Encrypted backup file detected. Decrypting using provided key.", fg="yellow")
-			key = encryption_key
-
-		else:
-			click.secho("Encrypted backup file detected. Decrypting using site config.", fg="yellow")
-			key = get_or_generate_backup_encryption_key()
+	if _is_encrypted(sql_file_path):
+		key = _get_encryption_key(provided_key=encryption_key, non_interactive=non_interactive)
 
 		with decrypt_backup(sql_file_path, key):
 			if not is_partial(sql_file_path):
@@ -459,6 +470,35 @@ def partial_restore(context: CliCtxObj, sql_file_path, verbose, encryption_key=N
 
 		partial_restore(sql_file_path, verbose)
 	frappe.destroy()
+
+
+def _is_encrypted(file_path: str) -> bool:
+	err, out = frappe.utils.execute_in_shell(["file", file_path], check_exit_code=True)
+	if err:
+		click.secho("Failed to detect type of backup file", fg="red")
+		sys.exit(1)
+	return "encrypted data" in out.decode().split(":")[-1].strip()
+
+
+def _get_encryption_key(provided_key: str | None = None, non_interactive: bool = False) -> str:
+	from frappe.utils.backups import BACKUP_ENCRYPTION_CONFIG_KEY
+
+	if provided_key:
+		click.secho("Encrypted backup file detected. Decrypting using provided key.", fg="yellow")
+		return provided_key
+
+	if site_config_key := frappe.conf.get(BACKUP_ENCRYPTION_CONFIG_KEY):
+		click.secho("Encrypted backup file detected. Decrypting using site config.", fg="yellow")
+		return site_config_key
+
+	may_prompt = not non_interactive and not os.environ.get("CI")
+	if may_prompt and sys.__stdin__ and sys.__stdin__.isatty():
+		click.secho("Encryption key is required to decrypt the backup file.", fg="yellow")
+		if prompted_key := getpass.getpass("Enter encryption key: "):
+			return prompted_key
+
+	click.secho("Encryption key is required to decrypt the backup file.", fg="red")
+	sys.exit(1)
 
 
 @click.command("reinstall")
@@ -719,7 +759,7 @@ def disable_user(context: CliCtxObj, email):
 	site = get_site(context)
 	with frappe.init_site(site):
 		frappe.connect()
-		user = frappe.get_doc("User", email)
+		user = frappe.get_doc("User", get_user_id(email))
 		user.enabled = 0
 		user.save(ignore_permissions=True)
 		frappe.db.commit()
@@ -727,24 +767,43 @@ def disable_user(context: CliCtxObj, email):
 
 @click.command("migrate")
 @click.option("--skip-failing", is_flag=True, help="Skip patches that fail to run")
-@click.option("--skip-search-index", is_flag=True, help="Skip search indexing for web documents")
+@click.option(
+	"--skip-search-index",
+	is_flag=True,
+	help=(
+		"Deprecated and ignored because website search indexing has been removed. Remove this option from "
+		"migration scripts; it will be removed in v17."
+	),
+)
 @click.option("--skip-fixtures", is_flag=True, help="Skip loading fixtures")
 @pass_context
 def migrate(context: CliCtxObj, skip_failing=False, skip_search_index=False, skip_fixtures=False):
 	"Run patches, sync schema and rebuild files/translations"
+	if skip_search_index:
+		click.secho(
+			"Warning: --skip-search-index is deprecated and has no effect because website search indexing "
+			"has been removed. Remove it from your migration command; it will be removed in v17.",
+			fg="yellow",
+			err=True,
+		)
 
 	from frappe.migrate import SiteMigration
 
 	for site in context.sites:
 		click.secho(f"Migrating {site}", fg="green")
 		try:
-			SiteMigration(
-				skip_failing=skip_failing, skip_search_index=skip_search_index, skip_fixtures=skip_fixtures
-			).run(site=site)
+			SiteMigration(skip_failing=skip_failing, skip_fixtures=skip_fixtures).run(site=site)
 		finally:
 			print()
 	if not context.sites:
 		raise SiteNotSpecifiedError
+
+
+@click.command("build-search-index")
+@pass_context
+def build_search_index(context: CliCtxObj):
+	"""Kept for compatibility; website search indexing has been removed."""
+	get_site(context)
 
 
 @click.command("migrate-to")
@@ -830,7 +889,8 @@ def _use(site, sites_path="."):
 def use(site, sites_path="."):
 	from frappe.installer import update_site_config
 
-	if os.path.exists(os.path.join(sites_path, site)):
+	site = os.path.basename(os.path.normpath(site))
+	if os.path.exists(os.path.join(sites_path, site, "site_config.json")):
 		sites_path = os.getcwd()
 		conifg = os.path.join(sites_path, "common_site_config.json")
 		update_site_config("default_site", site, validate=False, site_config_path=conifg)
@@ -895,6 +955,12 @@ def use(site, sites_path="."):
 @click.option("--verbose", default=False, is_flag=True, help="Add verbosity")
 @click.option("--compress", default=False, is_flag=True, help="Compress private and public files")
 @click.option("--old-backup-metadata", default=False, is_flag=True, help="Use older backup metadata")
+@click.option(
+	"--for-mariadb",
+	default=False,
+	is_flag=True,
+	help="On a SQLite site, write the database as MariaDB SQL that can be restored on a MariaDB site",
+)
 @pass_context
 def backup(
 	context: CliCtxObj,
@@ -910,6 +976,7 @@ def backup(
 	include="",
 	exclude="",
 	old_backup_metadata=False,
+	for_mariadb=False,
 ):
 	"Backup"
 
@@ -939,6 +1006,7 @@ def backup(
 				force=True,
 				old_backup_metadata=old_backup_metadata,
 				rollback_callback=rollback_callback,
+				for_mariadb=for_mariadb,
 			)
 		except Exception as e:
 			error_msg = str(e).strip() or "Database or site_config.json may be corrupted"
@@ -1127,6 +1195,7 @@ def _drop_site(
 			sys.exit(1)
 
 	click.secho("Dropping site database and user", fg="green")
+	frappe.db.close()
 
 	frappe.flags.root_login = db_root_username
 	frappe.flags.root_password = db_root_password
@@ -1191,9 +1260,19 @@ def set_admin_password(context: CliCtxObj, admin_password=None, logout_all_sessi
 		set_user_password(site, "Administrator", admin_password, logout_all_sessions)
 
 
-def set_user_password(site, user, password, logout_all_sessions=False):
-	import getpass
+def get_user_id(user: str) -> str:
+	"""Return the ID of the user with this ID or email, or exit if there is none."""
+	if user in frappe.STANDARD_USERS:
+		return user
 
+	if user_id := frappe.db.get_value("User", user) or get_user_by_email(user):
+		return user_id
+
+	click.echo(f"User {user} does not exist")
+	sys.exit(1)
+
+
+def set_user_password(site, user, password, logout_all_sessions=False):
 	from frappe.utils.password import update_password
 
 	try:
@@ -1203,11 +1282,10 @@ def set_user_password(site, user, password, logout_all_sessions=False):
 			password = getpass.getpass(f"{user}'s password for {site}: ")
 
 		frappe.connect()
-		if not frappe.db.exists("User", user):
-			print(f"User {user} does not exist")
-			sys.exit(1)
+		user = get_user_id(user)
 
 		update_password(user=user, pwd=password, logout_all_sessions=logout_all_sessions)
+		frappe.db.set_value("User", user, "last_password_reset_date", frappe.utils.today())
 		frappe.db.commit()
 	finally:
 		frappe.destroy()
@@ -1225,6 +1303,9 @@ def set_last_active_for_user(context: CliCtxObj, user=None):
 
 	with frappe.init_site(site):
 		frappe.connect()
+		if user:
+			user = get_user_id(user)
+
 		if not user:
 			user = get_system_users(limit=1)
 			if len(user) > 0:
@@ -1257,7 +1338,7 @@ def publish_realtime(context: CliCtxObj, event, message, room, user, doctype, do
 				event,
 				message=message,
 				room=room,
-				user=user,
+				user=get_user_id(user) if user else None,
 				doctype=doctype,
 				docname=docname,
 				after_commit=after_commit,
@@ -1281,6 +1362,7 @@ def publish_realtime(context: CliCtxObj, event, message, room, user, doctype, do
 	help="Session end (in ISO8601 format and timezone-aware - 2025-01-24T12:26:29.200853+00:00)",
 )
 @click.option("--user-for-audit", required=False, help="The user to mention in audit trail")
+@click.option("--dev", is_flag=True, help="Force the port in the URL, for a development server")
 @pass_context
 def browse(
 	context: CliCtxObj,
@@ -1289,16 +1371,17 @@ def browse(
 	print_sid: bool = False,
 	session_end: str | None = None,
 	user_for_audit: str | None = None,
+	dev: bool = False,
 ):
 	"""Opens the site on web browser"""
+	import webbrowser
+	from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
 	from frappe.auth import CookieManager, LoginManager
 
-	site = get_site(context, raise_err=False) or site
+	site = site or get_site(context)
 
-	if not site:
-		raise SiteNotSpecifiedError
-
-	if site not in frappe.utils.get_sites():
+	if site not in frappe.utils.get_sites() and not os.path.isfile(os.path.join(site, "site_config.json")):
 		click.echo(f"\nSite named {click.style(site, bold=True)} doesn't exist\n", err=True)
 		sys.exit(1)
 
@@ -1308,9 +1391,7 @@ def browse(
 	sid = ""
 	login_path = ""
 	if user:
-		if not frappe.db.exists("User", user):
-			click.echo(f"User {user} does not exist")
-			sys.exit(1)
+		user = get_user_id(user)
 
 		if frappe.conf.developer_mode or user == "Administrator":
 			frappe.utils.set_request(path="/")
@@ -1318,9 +1399,15 @@ def browse(
 			frappe.local.login_manager = LoginManager()
 			frappe.local.login_manager.login_as(user, session_end, user_for_audit)
 			sid = frappe.session.sid
-			login_path = f"/app?sid={sid}"
+			# frappe.local.response.home_page is set in LoginManager.login_as()
+			home_page = urlparse(frappe.local.response.home_page)
+			query = urlencode(dict(parse_qsl(home_page.query)) | {"sid": sid})
+			login_path = urlunparse(home_page._replace(query=query))
 		else:
-			click.echo("Please enable developer mode to login as a user")
+			click.echo(
+				"Only browsing as Administrator is supported outside development environments.", err=True
+			)
+			sys.exit(1)
 
 	if print_sid:
 		if not sid:
@@ -1329,12 +1416,12 @@ def browse(
 		click.echo(sid)
 		return
 
-	url = f"{frappe.utils.get_site_url(site)}{login_path}"
+	url = frappe.utils.get_url(login_path, allow_header_override=False, for_dev_server=dev)
 
-	if user == "Administrator":
-		click.echo(f"Login URL: {url}")
+	click.echo(f"URL: {url}")
 
-	click.launch(url)
+	if not os.environ.get("SSH_CONNECTION"):
+		webbrowser.open(url)
 
 
 @click.command("start-recording")
@@ -1410,25 +1497,6 @@ def start_ngrok(context: CliCtxObj, bind_tls, use_default_authtoken):
 		ngrok.kill()
 
 
-@click.command("build-search-index")
-@pass_context
-def build_search_index(context):
-	"""Rebuild search index used by global search."""
-	from frappe.search.website_search import build_index_for_all_routes
-
-	site = get_site(context)
-	if not site:
-		raise SiteNotSpecifiedError
-
-	print(f"Building search index for {site}")
-	frappe.init(site)
-	frappe.connect()
-	try:
-		build_index_for_all_routes()
-	finally:
-		frappe.destroy()
-
-
 @click.command("clear-log-table")
 @click.option("--doctype", required=True, type=str, help="Log DocType")
 @click.option("--days", type=int, help="Keep records for days")
@@ -1444,6 +1512,7 @@ def clear_log_table(context: CliCtxObj, doctype, days, no_backup):
 	"""
 	from frappe.core.doctype.log_settings.log_settings import clear_log_table as clear_logs
 	from frappe.utils.backups import scheduled_backup
+	from frappe.utils.logging import is_log_doctype
 
 	if not context.sites:
 		raise SiteNotSpecifiedError
@@ -1455,17 +1524,25 @@ def clear_log_table(context: CliCtxObj, doctype, days, no_backup):
 		if doctype not in frappe.get_hooks("default_log_clearing_doctypes", {}):
 			raise frappe.ValidationError(f"Unsupported logging DocType: {doctype}")
 
+		stored_in_log_db = is_log_doctype(doctype)
+
 		if not no_backup:
-			scheduled_backup(
-				ignore_conf=False,
-				include_doctypes=doctype,
-				ignore_files=True,
-				force=True,
-			)
-			click.echo(f"Backed up {doctype}")
+			if stored_in_log_db:
+				# `scheduled_backup` dumps tables out of the site's primary database, and a
+				# log DocType has none there -- asking for one aborts the whole command.
+				click.echo(f"Skipping backup: {doctype} is stored in the site's log database")
+			else:
+				scheduled_backup(
+					ignore_conf=False,
+					include_doctypes=doctype,
+					ignore_files=True,
+					force=True,
+				)
+				click.echo(f"Backed up {doctype}")
 
 		try:
-			click.echo(f"Copying {doctype} records from last {days} days to temporary table.")
+			if not stored_in_log_db:
+				click.echo(f"Copying {doctype} records from last {days} days to temporary table.")
 			clear_logs(doctype, days=days)
 		except Exception as e:
 			click.echo(f"Log cleanup for {doctype} failed:\n{e}")
@@ -1499,25 +1576,7 @@ def trim_database(context: CliCtxObj, dry_run, format, no_backup, yes=False):
 		frappe.init(site)
 		frappe.connect()
 
-		TABLES_TO_DROP = []
-		STANDARD_TABLES = get_standard_tables()
-		information_schema = frappe.qb.Schema("information_schema")
-		table_name = frappe.qb.Field("table_name").as_("name")
-
-		database_tables: list[str] = (
-			frappe.qb.from_(information_schema.tables)
-			.select(table_name)
-			.where(information_schema.tables.table_schema == frappe.conf.db_name)
-			.where(information_schema.tables.table_type == "BASE TABLE")
-			.run(pluck=True)
-		)
-		doctype_tables = frappe.get_all("DocType", pluck="name")
-
-		for table_name in database_tables:
-			if not table_name.startswith("tab"):
-				continue
-			if table_name.replace("tab", "", 1) not in doctype_tables and table_name not in STANDARD_TABLES:
-				TABLES_TO_DROP.append(table_name)
+		TABLES_TO_DROP = get_ghost_tables()
 
 		if not TABLES_TO_DROP:
 			if format == "text":
@@ -1552,6 +1611,7 @@ def trim_database(context: CliCtxObj, dry_run, format, no_backup, yes=False):
 					print(f"* Dropping Table '{table}'...")
 				frappe.db.sql_ddl(f"drop table `{table}`")
 
+			frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 			ALL_DATA[frappe.local.site] = TABLES_TO_DROP
 		frappe.destroy()
 
@@ -1561,19 +1621,56 @@ def trim_database(context: CliCtxObj, dry_run, format, no_backup, yes=False):
 		print(json.dumps(ALL_DATA, indent=1))
 
 
+def get_ghost_tables() -> list[str]:
+	"""Return tables of DocTypes that no longer exist."""
+	ghost_tables = []
+	standard_tables = get_standard_tables()
+	doctype_tables = [
+		f"tab{doctype}"[: frappe.db.MAX_COLUMN_LENGTH] for doctype in frappe.get_all("DocType", pluck="name")
+	]
+
+	for table_name in get_base_tables():
+		if not table_name.startswith("tab"):
+			continue
+		if table_name not in doctype_tables and table_name not in standard_tables:
+			ghost_tables.append(table_name)
+
+	return ghost_tables
+
+
+def get_base_tables() -> list[str]:
+	"""Return database tables, leaving out views and sequences."""
+	if frappe.db.db_type != "mariadb":
+		return frappe.db.get_tables(cached=False)
+
+	information_schema = frappe.qb.Schema("information_schema")
+	table_name = frappe.qb.Field("table_name").as_("name")
+
+	return (
+		frappe.qb.from_(information_schema.tables)
+		.select(table_name)
+		.where(information_schema.tables.table_schema == frappe.conf.db_name)
+		.where(information_schema.tables.table_type == "BASE TABLE")
+		.run(pluck=True)
+	)
+
+
 def get_standard_tables():
 	import re
 
 	tables = []
-	sql_file = os.path.join(
-		"..",
-		"apps",
-		"frappe",
-		"frappe",
-		"database",
-		frappe.conf.db_type,
-		f"framework_{frappe.conf.db_type}.sql",
-	)
+	database_folder = os.path.join("..", "apps", "frappe", "frappe", "database", frappe.conf.db_type)
+	if frappe.conf.db_type == "sqlite":
+		import sqlite3
+		from contextlib import closing
+
+		framework_db = os.path.join(database_folder, "framework_sqlite.db")
+		with closing(sqlite3.connect(f"file:{framework_db}?immutable=1", uri=True)) as connection:
+			return [
+				row[0] for row in connection.execute("select name from sqlite_master where type = 'table'")
+			]
+
+	sql_file = os.path.join(database_folder, f"framework_{frappe.conf.db_type}.sql")
 	content = open(sql_file).read().splitlines()
 
 	for line in content:
@@ -1700,31 +1797,28 @@ def bypass_patch(context: CliCtxObj, patch_name: str, yes: bool):
 @click.command("sync-desktop-icons")
 @pass_context
 def sync_desktop_icons(context: CliCtxObj):
-	from frappe.model.sync import import_file_by_path
-	from frappe.modules.utils import get_app_level_directory_path
-	from frappe.utils import update_progress_bar
+	from frappe.desk.doctype.desktop_icon.desktop_icon import import_desktop_icon_fixtures
+	from frappe.desk.doctype.desktop_settings.desktop_settings import is_desktop_icons_page
 
-	files = []
-	app_level_folders = ["desktop_icon"]
 	for site in context.sites:
-		print("Sycning icons for " + site)
-		frappe.init(site)
-		frappe.connect()
-		for app_name in frappe.get_installed_apps():
-			for folder_name in app_level_folders:
-				directory_path = get_app_level_directory_path(folder_name, app_name)
-				if os.path.exists(directory_path):
-					icon_files = [
-						os.path.join(directory_path, filename) for filename in os.listdir(directory_path)
-					]
-					for doc_path in icon_files:
-						files.append(doc_path)
-		for i, doc_path in enumerate(files):
-			imported = import_file_by_path(doc_path, force=True, ignore_version=True)
-			if imported:
-				frappe.db.commit(chain=True)
+		try:
+			frappe.init(site)
+			frappe.connect()
 
-			update_progress_bar("Updating Desktop Icons", i, len(files))
+			# The import carries the desktop-mode guard, so say why nothing happened rather
+			# than reporting a sync that imported nothing.
+			if not is_desktop_icons_page():
+				click.secho(
+					f"{site} is on the Apps desktop and holds no icon rows; "
+					"switch Desktop Settings -> Desktop Page to sync icons.",
+					fg="yellow",
+				)
+				continue
+
+			click.secho(f"Syncing icons for {site}")
+			import_desktop_icon_fixtures(force=True)
+		finally:
+			frappe.destroy()
 
 
 commands = [

@@ -13,5 +13,17 @@ export type {
   FieldMeta,
   FieldComponentProps,
   FieldComponentEmits,
+  FieldAddress,
+  FieldError,
 } from "./types";
-export { DocKey, ParentDocKey, UpdateKey } from "./types";
+export {
+  DocKey,
+  FieldErrorsKey,
+  LinkTitlesKey,
+  ParentDocKey,
+  UpdateKey,
+  fieldErrorKey,
+} from "./types";
+
+// The box a side panel or form row draws its control in: hover and focus looks.
+export { default as FieldBox } from "./FieldBox.vue";

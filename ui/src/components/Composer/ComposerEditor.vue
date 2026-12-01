@@ -20,14 +20,13 @@
 				>
 					<slot name="top" />
 
-					<EditorBubbleMenu :items="commentToolbar" />
 					<EditorTableMenu />
 
 					<div
-						class="flex max-h-[50vh] min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pb-2.5"
+						class="composer-body flex max-h-[50vh] min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pb-2.5"
 					>
 						<EditorContent
-							class="prose-sm max-w-full flex-1 pb-8 pt-2 [&_p.reply-to-content]:hidden"
+							class="prose-sm max-w-full flex-1 pb-8 pt-4 [&_p.reply-to-content]:hidden"
 						/>
 						<!--
 							Quoted reply lives outside the editor: tiptap parses HTML into its
@@ -42,7 +41,7 @@
 							@toggle="onQuoteToggle"
 						>
 							<summary
-								class="w-fit cursor-pointer select-none rounded px-1 text-sm leading-none text-ink-gray-5 bg-surface-gray-2 list-none [&::-webkit-details-marker]:hidden"
+								class="w-fit cursor-pointer select-none rounded-4 px-1 text-sm font-bold leading-[1.15] text-ink-gray-5 bg-surface-gray-2 list-none [&::-webkit-details-marker]:hidden"
 							>
 								•••
 							</summary>
@@ -56,61 +55,113 @@
 					</div>
 
 					<div class="mt-auto">
-						<div
-							v-if="attachments.length"
-							ref="attachmentRow"
-							class="my-2 flex overflow-x-auto gap-2 px-2.5"
+						<!-- The row grows in with the first chip and collapses with the last, so the
+						     composer's height changes smoothly; the group animates the chips between. -->
+						<Transition
+							:enter-active-class="ROW_ENTER"
+							:enter-from-class="ROW_HIDDEN"
+							:leave-active-class="ROW_LEAVE"
+							:leave-to-class="ROW_HIDDEN"
 						>
-							<Button
-								v-for="attachment in attachments"
-								:key="attachment.file_url"
-								theme="gray"
-								variant="subtle"
-								:label="compactAttachments ? undefined : attachment.file_name"
-								:title="attachment.file_name"
-								:class="compactAttachments ? 'w-8 shrink-0' : 'min-w-0 max-w-36'"
-							>
-								<template #prefix>
-									<LucideFileImage class="size-3.5 shrink-0" />
-								</template>
-								<template v-if="!compactAttachments" #suffix>
-									<span
-										class="lucide-x size-3.5 cursor-pointer shrink-0"
-										@click.self.stop="removeAttachment(attachment)"
-									/>
-								</template>
-							</Button>
-						</div>
+							<div v-if="attachments.length" class="grid grid-rows-[1fr]">
+								<div class="min-h-0">
+									<div class="flex flex-wrap gap-2 py-2">
+										<slot
+											name="attachments"
+											v-bind="{ attachments, remove: removeAttachment }"
+										>
+											<TransitionGroup
+												:enter-active-class="CHIP_ENTER"
+												:enter-from-class="CHIP_HIDDEN"
+												:leave-active-class="CHIP_LEAVE"
+												:leave-to-class="CHIP_HIDDEN"
+											>
+												<Button
+													v-for="attachment in attachments"
+													:key="attachment.file_url"
+													theme="gray"
+													variant="outline"
+													:label="attachment.file_name"
+													:title="attachment.file_name"
+													class="min-w-0 max-w-36"
+												>
+													<template #prefix>
+														<LucidePaperclip
+															class="size-3.5 shrink-0"
+														/>
+													</template>
+													<template #suffix>
+														<span
+															class="lucide-x size-3.5 cursor-pointer shrink-0"
+															@click.self.stop="
+																removeAttachment(attachment)
+															"
+														/>
+													</template>
+												</Button>
+											</TransitionGroup>
+										</slot>
+									</div>
+								</div>
+							</div>
+						</Transition>
+
+						<!-- Host content pinned above the utilities row, e.g. actions staged for send. -->
+						<slot name="footer" />
 
 						<div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
-							<div class="relative overflow-hidden" style="max-width: 70%">
+							<!-- Starts 8px into the gutter: 6px is the sm icon inset, which puts
+							     the first glyph's box on the body text edge, and 2px absorb the
+							     glyph's own side bearing so its ink lines up with the text ink. -->
+							<div class="relative -ml-3.5 overflow-hidden" style="max-width: 70%">
 								<!-- p-0.5 keeps button focus rings from being clipped by overflow-x-auto. -->
 								<div
-									class="flex items-center gap-1 overflow-x-auto p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+									ref="toolbarScroller"
+									class="ml-[3px] flex items-center gap-1 overflow-x-auto p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
 								>
-									<button
+									<Button
 										v-if="uploadFunction"
-										type="button"
+										variant="ghost"
+										size="sm"
+										:icon="LucidePaperclip"
 										aria-label="Attach file"
-										class="flex shrink-0 rounded p-1 text-ink-gray-8 transition-colors hover:bg-surface-gray-3 disabled:opacity-50"
-										:disabled="isUploading"
+										class="shrink-0"
+										:loading="isUploading"
+										:disabled="attachments.length >= maxAttachments"
 										@click="attachInput?.click()"
-									>
-										<LucidePaperclip class="h-4 w-4" />
-									</button>
+									/>
 									<input
 										ref="attachInput"
 										type="file"
 										class="hidden"
+										:accept="allowedFileTypes?.join(',')"
 										@change="onAttachPicked"
 									/>
 									<slot
 										name="actions"
 										v-bind="{ addAttachment, setUploading }"
 									/>
-									<EditorFixedMenu :items="emailToolbar" button-size="sm" />
+									<!-- Same divider the menu uses between its own sections. -->
+									<span
+										v-if="uploadFunction || $slots.actions"
+										class="mx-1 h-5 w-px shrink-0 bg-surface-gray-3"
+										aria-hidden="true"
+									/>
+									<EditorFixedMenu :items="toolbar" button-size="sm" />
 								</div>
 								<div
+									v-show="!toolbarArrived.left"
+									class="pointer-events-none absolute inset-y-0 left-0 w-8"
+									style="
+										background: linear-gradient(
+											to right,
+											var(--surface-base, white),
+											transparent
+										);
+									"
+								/>
+								<div
+									v-show="!toolbarArrived.right"
 									class="pointer-events-none absolute inset-y-0 right-0 w-8"
 									style="
 										background: linear-gradient(
@@ -121,12 +172,16 @@
 									"
 								/>
 							</div>
-							<div class="flex shrink-0 items-center gap-2">
-								<Button label="Discard" :disabled="isEmpty" @click="reset" />
+							<div class="-mr-2 flex shrink-0 items-center gap-2">
+								<Button v-if="!isEmpty" label="Discard" @click="reset" />
+								<!-- The spinner trails the label; Button's own `loading` would lead it. -->
 								<Button
 									variant="solid"
 									:label="submitLabel"
 									:disabled="isDisabled"
+									:icon-right="submitting ? Spinner : undefined"
+									:class="{ 'pointer-events-none': submitting }"
+									:aria-busy="submitting || undefined"
 									@click="submit"
 								/>
 							</div>
@@ -140,69 +195,26 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
-import { Button, toast } from "frappe-ui";
-import LucideFileImage from "~icons/lucide/file-image";
+import { useScroll } from "@vueuse/core";
+import { Button, Spinner, toast } from "frappe-ui";
 import LucidePaperclip from "~icons/lucide/paperclip";
 import {
 	Editor,
 	EditorContent,
-	EditorBubbleMenu,
 	EditorFixedMenu,
 	EditorTableMenu,
 	RichTextKit,
-	commentToolbar,
-	Paragraph,
-	H2,
-	H3,
-	H4,
-	Separator,
-	Bold,
-	Italic,
-	FontColor,
-	AlignLeft,
-	AlignCenter,
-	AlignRight,
-	BulletList,
-	OrderedList,
-	InsertImage,
-	InsertVideo,
-	InsertLink,
-	Blockquote,
-	InlineCode,
-	HorizontalRule,
-	InsertTable,
 } from "frappe-ui/editor";
 import { sanitizeHtml } from "../../utils/sanitize";
+import { isAllowedType } from "../FileUpload/useUploader";
 import type { ComposerEditorProps, CoreSubmitPayload, UploadedFile } from "./types";
-
-const emailToolbar = [
-	Paragraph,
-	H2,
-	H3,
-	H4,
-	Separator,
-	Bold,
-	Italic,
-	FontColor,
-	Separator,
-	AlignLeft,
-	AlignCenter,
-	AlignRight,
-	BulletList,
-	OrderedList,
-	Separator,
-	InsertImage,
-	InsertVideo,
-	InsertLink,
-	Blockquote,
-	InlineCode,
-	HorizontalRule,
-	InsertTable,
-];
+import { fullToolbar } from "./toolbar";
 
 const props = withDefaults(defineProps<ComposerEditorProps>(), {
 	placeholder: "Type your message…",
 	submitLabel: "Send",
+	maxAttachments: 10,
+	toolbar: () => fullToolbar,
 });
 
 const emit = defineEmits<{
@@ -215,19 +227,27 @@ const emit = defineEmits<{
 const editorRef = ref<InstanceType<typeof Editor> | null>(null);
 const editor = computed(() => editorRef.value?.editor);
 
+// Edge fades track scroll position so each side fades only while clipped.
+const toolbarScroller = useTemplateRef<HTMLElement>("toolbarScroller");
+const { arrivedState: toolbarArrived } = useScroll(toolbarScroller);
+
 const mentionItems = computed(() =>
 	(props.mentions ?? []).map((option) => ({
-		id: option.value,
+		value: option.value,
 		label: option.label,
 	}))
 );
 
-// Built once so the editor isn't torn down on change; reactive bits thread in via getters.
+// Built once so the editor isn't torn down on change; reactive bits thread in via
+// getters. Host extensions land after RichTextKit so they can override its defaults.
 const extensions = [
 	RichTextKit.configure({
 		heading: { levels: [2, 3, 4, 5, 6] },
 		mention: { items: () => mentionItems.value },
+		// Server sanitizing drops iframes, so a pasted URL would turn into an embed that is lost on send.
+		iframe: false,
 	}),
+	...(props.extensions ?? []),
 ];
 
 const body = defineModel<string>("body", { default: "" });
@@ -309,27 +329,21 @@ function buildMessage() {
 }
 
 const attachments = ref<UploadedFile[]>([]);
+const CHIP_ENTER = "transition duration-150 ease-out motion-reduce:transition-none";
+const CHIP_LEAVE = "transition duration-100 ease-in motion-reduce:transition-none";
+const CHIP_HIDDEN = "scale-90 opacity-0";
+// Height animates through grid rows (0fr ↔ 1fr), which needs no measured height.
+const ROW_ENTER =
+	"overflow-hidden transition-[grid-template-rows,opacity] duration-150 ease-out motion-reduce:transition-none";
+const ROW_LEAVE =
+	"overflow-hidden transition-[grid-template-rows,opacity] duration-150 ease-in motion-reduce:transition-none";
+const ROW_HIDDEN = "!grid-rows-[0fr] opacity-0";
 const isUploading = ref(false);
-const attachmentRow = useTemplateRef<HTMLElement>("attachmentRow");
-const compactAttachments = ref(false);
-
-watch(attachmentRow, (el, _prev, onCleanup) => {
-	if (!el) return;
-	const observer = new ResizeObserver(() => {
-		compactAttachments.value = el.scrollWidth > el.clientWidth;
-	});
-	observer.observe(el);
-	onCleanup(() => observer.disconnect());
-});
-
-watch(attachments, () => {
-	nextTick(() => {
-		const el = attachmentRow.value;
-		if (el) compactAttachments.value = el.scrollWidth > el.clientWidth;
-	});
-});
-
 function addAttachment(file: UploadedFile) {
+	if (attachments.value.length >= props.maxAttachments) {
+		toast.error(`Attachment limit reached (${props.maxAttachments}).`);
+		return;
+	}
 	attachments.value.push(file);
 }
 
@@ -348,6 +362,11 @@ async function onAttachPicked(event: Event) {
 	// Reset so picking the same file again still fires `change`.
 	input.value = "";
 	if (!file || !props.uploadFunction) return;
+	// `accept` only filters the picker, which the user can switch to all files.
+	if (props.allowedFileTypes && !isAllowedType(file, props.allowedFileTypes)) {
+		toast.error(`"${file.name}" was skipped — file type not allowed.`);
+		return;
+	}
 	const epoch = uploadEpoch;
 	isUploading.value = true;
 	try {
@@ -392,8 +411,10 @@ function focus() {
 	setTimeout(() => editor.value?.commands?.focus("start"), 0);
 }
 
+// The shortcut reaches here directly, so the in-flight guard has to live here
+// too, not only on the button.
 function submit() {
-	if (isDisabled.value) return;
+	if (isDisabled.value || props.submitting) return;
 	emit("submit", { body: buildMessage(), attachments: attachments.value });
 }
 
@@ -414,3 +435,13 @@ function reset() {
 
 defineExpose({ editor, focus, reset, submit });
 </script>
+
+<style scoped>
+/* The body scrolls straight into the toolbar with no separator, so a scrolled
+   line would be sliced at the toolbar edge. Fade the bottom 18px instead; the
+   body's own bottom padding keeps the last line clear of it at the scroll end. */
+.composer-body {
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+}
+</style>

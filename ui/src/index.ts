@@ -2,11 +2,7 @@ export * from "./components/Link";
 // FormLayout: only the headline surface is re-exported from the root barrel.
 // The full API (formatting utils, field-type registry, extra composables and
 // types) is available from "@framework/ui/FormLayout".
-export {
-  FormLayout,
-  useDoctypeLayout,
-  useScriptedLayout,
-} from "./components/FormLayout";
+export { FormLayout } from "./components/FormLayout";
 export type {
   FormLayoutSchema,
   FieldComponentProps,
@@ -21,7 +17,9 @@ export * from "./components/Phone";
 export * from "./components/TableMultiSelect";
 export * from "./components/Notifications";
 export * from "./components/ActivityTimeline";
+export * from "./components/SidePanel";
 export * from "./components/InviteUser";
+export * from "./components/EmailAccounts";
 // Moved out of `frappe-ui/frappe` (frappe/frappe-ui#923). They all know about
 // a Frappe backend or Frappe Cloud, so they sit here rather than in frappe-ui.
 // Everything lands on the root barrel: apps imported the whole set from one
@@ -31,4 +29,7 @@ export * from "./components/DataImport";
 export * from "./components/Onboarding";
 export * from "./components/SignupBanner";
 export * from "./components/TrialBanner";
+export * from "./components/SetupFlow";
 export * from "./telemetry";
+export { getSocketInstance, subscribeToDoc } from "./socket";
+export type { RealtimeSocket } from "./socket";

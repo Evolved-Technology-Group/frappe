@@ -39,7 +39,7 @@ frappe.ui.SettingsDialogPanel = class SettingsDialogPanel {
 				<div class="settings-dialog-panel-actions"></div>
 			</div>
 		`).appendTo(this.$el);
-		this.$body = $('<div class="settings-dialog-panel-body"></div>').appendTo(this.$el);
+		this.$body = $('<div class="settings-dialog-panel-body px-2"></div>').appendTo(this.$el);
 		// `body` is the public handle consumers render into.
 		this.body = this.$body;
 	}
@@ -68,6 +68,10 @@ frappe.ui.SettingsDialogPanel = class SettingsDialogPanel {
 			label: action.label || "",
 			icon: action.icon,
 			variant: action.variant,
+			// So a destructive action can look destructive. `theme: "red"` is the button's own
+			// way of saying that; without it a panel could only get there by hand-writing a
+			// css_class the component does not know about.
+			theme: action.theme,
 			css_class: action.class,
 			// `this` and the first argument are both the panel, so actions can mutate it.
 			onclick: action.click && (() => action.click.call(this, this)),
@@ -134,6 +138,8 @@ frappe.ui.SettingsDialogPanel = class SettingsDialogPanel {
  *   const d = new frappe.ui.SettingsDialog({
  *       title: __("Settings"),
  *       default_tab: "preferences",
+ *       // optional: what the settings belong to, shown above the tab rail
+ *       sidebar_header: { title: __("ToDo"), description: __("Document Settings"), icon: "file" },
  *       tabs: [
  *           {
  *               group: __("Configuration"),
@@ -203,6 +209,7 @@ frappe.ui.SettingsDialog = class SettingsDialog extends frappe.ui.Dialog {
 		this.$panels = this.$layout.find(".settings-dialog-panels");
 
 		this.render_sidebar();
+		this.$wrapper.on("shown.bs.modal", () => this.scroll_to_active_tab());
 
 		const default_tab = this.default_tab || this.first_tab_id();
 		if (default_tab) this.activate(default_tab);
@@ -217,6 +224,7 @@ frappe.ui.SettingsDialog = class SettingsDialog extends frappe.ui.Dialog {
 
 	render_sidebar() {
 		this.$sidebar.empty();
+		this.render_sidebar_header();
 
 		this.tabs.forEach((group) => {
 			const $group = $('<div class="settings-dialog-tab-group"></div>').appendTo(
@@ -240,29 +248,61 @@ frappe.ui.SettingsDialog = class SettingsDialog extends frappe.ui.Dialog {
 		});
 	}
 
+	render_sidebar_header() {
+		const header = this.sidebar_header;
+		if (!header || !header.title) return;
+
+		const $header = $(`
+			<div class="settings-dialog-sidebar-header flex items-center gap-2 px-1 pt-1 pb-2">
+				<span class="flex items-center justify-center shrink-0 size-9 rounded bg-surface-gray-3 text-ink-gray-7">
+					${frappe.utils.icon(header.icon || "settings", "md")}
+				</span>
+				<span class="flex flex-col min-w-0">
+					<span class="settings-dialog-sidebar-title text-base-medium text-ink-gray-9 truncate"></span>
+					<span class="settings-dialog-sidebar-description text-xs text-ink-gray-5 truncate"></span>
+				</span>
+			</div>
+		`).appendTo(this.$sidebar);
+
+		$header
+			.find(".settings-dialog-sidebar-title")
+			.text(header.title)
+			.attr("title", header.title);
+		const $description = $header.find(".settings-dialog-sidebar-description");
+		if (header.description) $description.text(header.description);
+		else $description.remove();
+	}
+
+	set_sidebar_header(header) {
+		this.sidebar_header = header;
+		this.$sidebar.find(".settings-dialog-sidebar-header").remove();
+		this.render_sidebar_header();
+		this.$sidebar.find(".settings-dialog-sidebar-header").prependTo(this.$sidebar);
+	}
+
 	make_tab_item(item) {
+		// The icon span is only built when there's an icon to put in it: `.settings-dialog-tab-icon`
+		// is what the label's left margin hangs off, so an empty one indents an icon-less item as
+		// though it had one.
+		const icon_html = item.icon_html
+			? // Raw markup — only ever set developer-authored, trusted HTML here.
+			  // Never populate `icon_html` from a server response or user input.
+			  item.icon_html
+			: item.icon
+			? // Sprite icon name, resolved (and escaped) through the icon util.
+			  frappe.utils.icon(item.icon, "sm")
+			: "";
+
 		const $item = $(`
 			<button type="button" class="settings-dialog-tab-item" data-tab-id="${frappe.utils.escape_html(
 				item.id
 			)}">
 				<span class="settings-dialog-tab-item-content">
-					<span class="settings-dialog-tab-icon"></span>
+					${icon_html ? `<span class="settings-dialog-tab-icon">${icon_html}</span>` : ""}
 					<span class="settings-dialog-tab-label"></span>
 				</span>
 			</button>
 		`);
-
-		const $icon = $item.find(".settings-dialog-tab-icon");
-		if (item.icon_html) {
-			// Raw markup — only ever set developer-authored, trusted HTML here.
-			// Never populate `icon_html` from a server response or user input.
-			$icon.html(item.icon_html);
-		} else if (item.icon) {
-			// Sprite icon name, resolved (and escaped) through the icon util.
-			$icon.html(frappe.utils.icon(item.icon, "sm"));
-		} else {
-			$icon.remove();
-		}
 
 		$item.find(".settings-dialog-tab-label").text(item.label || item.id);
 
@@ -279,6 +319,7 @@ frappe.ui.SettingsDialog = class SettingsDialog extends frappe.ui.Dialog {
 		this.$sidebar.find(".settings-dialog-tab-item").each((i, el) => {
 			$(el).toggleClass("active", $(el).data("tab-id") === id);
 		});
+		this.scroll_to_active_tab();
 
 		// Lazy: build the panel controller on first activation, then just toggle so
 		// each panel keeps its own state across tab switches.
@@ -293,6 +334,13 @@ frappe.ui.SettingsDialog = class SettingsDialog extends frappe.ui.Dialog {
 		this._panels[id].$el.removeClass("hide");
 
 		item.on_activate && item.on_activate(this._panels[id]);
+	}
+
+	scroll_to_active_tab() {
+		this.$sidebar
+			.find(".settings-dialog-tab-item.active")
+			.get(0)
+			?.scrollIntoView({ block: "nearest", inline: "nearest" });
 	}
 
 	get_panel(id) {

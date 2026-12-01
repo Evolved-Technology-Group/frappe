@@ -4,7 +4,8 @@ on:
   push:
     branches:
       - develop
-      - 'version-*'
+      - 'version-[0-9][0-9]'
+      - 'version-[0-9][0-9]-hotfix'
 
 concurrency:
   group: build-assets-${{ github.ref }}
@@ -48,7 +49,7 @@ jobs:
 
       - name: Package assets
         working-directory: apps/frappe
-        run: tar czf frappe-assets.tar.gz -C ../../sites/assets/frappe dist
+        run: tar -czhf frappe-assets.tar.gz -C ../../sites/assets/frappe dist
 
       - name: Upload to rolling release
         working-directory: apps/frappe

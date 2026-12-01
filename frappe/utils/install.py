@@ -119,6 +119,8 @@ def install_basic_docs():
 		{"doctype": "Workflow Action Master", "workflow_action_name": "Approve"},
 		{"doctype": "Workflow Action Master", "workflow_action_name": "Reject"},
 		{"doctype": "Workflow Action Master", "workflow_action_name": "Review"},
+		{"doctype": "Email Unsubscribe", "email": "admin@example.com", "global_unsubscribe": 1},
+		{"doctype": "Email Unsubscribe", "email": "guest@example.com", "global_unsubscribe": 1},
 	]
 
 	for d in install_docs:
@@ -208,12 +210,8 @@ def create_desktop_icons_for_app(app_name=None):
 		print(f"Error creating desktop icons: {e}")
 
 
-def delete_desktop_icons_for_app(app_name, dry_run=False):
+def delete_desktop_icons_for_app(app_name):
 	"""Remove an uninstalled app's Desktop Icons."""
-	# `remove_app` fires after_app_uninstall hooks even on a dry run, so respect dry_run
-	# ourselves: preview only, don't touch the database.
-	if dry_run:
-		return
 
 	# Icons are named/labelled by the app's title (Desktop Icon autoname is `field:label`,
 	# set to app_title in create_desktop_icons_from_installed_apps), not the package name --

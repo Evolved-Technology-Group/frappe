@@ -152,7 +152,7 @@ class UserPermissions:
 						self.can_read.append(dt)
 						if dtp["module"] not in self.permitted_modules:
 							self.permitted_modules.append(dtp["module"])
-			if p.get("submit"):
+			if p.get("submit") and frappe.get_meta(dt).is_submittable:
 				self.can_submit.append(dt)
 
 			if p.get("cancel"):
@@ -164,7 +164,7 @@ class UserPermissions:
 			if p.get("read") or p.get("write") or p.get("create"):
 				if p.get("report"):
 					self.can_get_report.append(dt)
-				for key in ("import", "export", "print", "email"):
+				for key in ("import", "print", "email"):
 					if p.get(key):
 						getattr(self, "can_" + key).append(dt)
 
@@ -178,6 +178,9 @@ class UserPermissions:
 							pass
 						else:
 							self.allow_modules.append(dtp.get("module"))
+
+				if p.get("export"):
+					self.can_export.append(dt)
 
 		self.can_write += self.can_create
 		self.can_write += self.in_create
@@ -221,6 +224,27 @@ class UserPermissions:
 			self.build_permissions()
 		return self.can_read
 
+	def load_user_default_workspace(self):
+		"""
+		Note: ideally it should leverage existing `load_user` routine, through some specific flag aka `workspace_only` (aka ability to query only a specific attribute as required).
+		"""
+		user_data = frappe.db.get_value("User", self.name, ["default_workspace"], as_dict=True)
+		if user_data is None:
+			# NOTE: `user_data` shouldn't be None, as both "User" (as table) and "self.name" (as column) are expected to be Present always ??
+			return None
+
+		if user_data.get("default_workspace"):
+			try:
+				workspace = frappe.get_cached_doc("Workspace", user_data.default_workspace)
+				user_data.default_workspace = {
+					"name": workspace.name,
+					"public": workspace.public,
+					"title": workspace.title,
+				}
+			except frappe.DoesNotExistError:
+				user_data.default_workspace = None
+		return user_data.default_workspace
+
 	def load_user(self):
 		d = frappe.db.get_value(
 			"User",
@@ -238,6 +262,7 @@ class UserPermissions:
 				"mute_sounds",
 				"show_absolute_datetime_in_timeline",
 				"send_me_a_copy",
+				"send_read_receipt",
 				"user_type",
 				"onboarding_status",
 				"default_workspace",
@@ -284,7 +309,8 @@ class UserPermissions:
 		):
 			d[key] = list(set(getattr(self, key)))
 
-		d.all_reports = self.get_all_reports()
+		# not `all_reports`: `DeskViews` already puts the identical dict on `bootinfo` as
+		# `allowed_reports`, and shipping it twice cost ~47 KB of every boot payload.
 		return d
 
 	def get_all_reports(self):
@@ -317,15 +343,17 @@ def get_fullname_and_avatar(user: str) -> _dict:
 	)
 
 
-def get_system_managers(only_name: bool = False) -> list[str]:
+def get_system_managers(only_name: bool = False, *, only_email: bool = False) -> list[str]:
 	"""Return all system manager's user details."""
 	HasRole = DocType("Has Role")
 	User = DocType("User")
 
 	if only_name:
 		fields = [User.name]
+	elif only_email:
+		fields = [User.email]
 	else:
-		fields = [User.full_name, User.name]
+		fields = [User.full_name, User.email]
 
 	system_managers = (
 		frappe.qb.from_(User)
@@ -345,8 +373,10 @@ def get_system_managers(only_name: bool = False) -> list[str]:
 
 	if only_name:
 		return [p.name for p in system_managers]
+	elif only_email:
+		return [p.email for p in system_managers]
 	else:
-		return [formataddr((p.full_name, p.name)) for p in system_managers]
+		return [formataddr((p.full_name, p.email)) for p in system_managers]
 
 
 def add_role(user: str, role: str) -> None:
@@ -414,7 +444,7 @@ def is_system_user(username: str | None = None) -> str | None:
 	return frappe.db.get_value(
 		"User",
 		{
-			"email": username or frappe.session.user,
+			"email": username or frappe.utils.get_email_address(),
 			"enabled": 1,
 			"user_type": "System User",
 		},
@@ -429,11 +459,13 @@ def get_users() -> list[dict]:
 
 	return [
 		{
-			"full_name": get_user_fullname(user),
-			"email": user,
-			"is_system_manager": user in system_managers,
+			"full_name": get_user_fullname(user.name),
+			"email": user.email,
+			"is_system_manager": user.name in system_managers,
 		}
-		for user in get_system_users()
+		for user in frappe.get_all(
+			"User", filters={"name": ("in", get_system_users())}, fields=["name", "email"]
+		)
 	]
 
 

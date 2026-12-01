@@ -16,9 +16,11 @@ class SMSSettings(Document):
 	from typing import TYPE_CHECKING
 
 	if TYPE_CHECKING:
+		from frappe.core.doctype.has_role.has_role import HasRole
 		from frappe.core.doctype.sms_parameter.sms_parameter import SMSParameter
 		from frappe.types import DF
 
+		allowed_roles: DF.Table[HasRole]
 		message_parameter: DF.Data
 		parameters: DF.Table[SMSParameter]
 		receiver_parameter: DF.Data
@@ -70,8 +72,23 @@ def get_contact_number(contact_name: str, ref_doctype: str, ref_name: str):
 	return (contact and (contact.mobile_no or contact.phone)) or ""
 
 
-@frappe.whitelist()
+def check_sms_permission():
+	user_roles = set(frappe.get_roles())
+	if "System Manager" in user_roles:
+		return
+
+	allowed_roles = {d.role for d in frappe.get_single("SMS Settings").get("allowed_roles") if d.role}
+	if not user_roles & allowed_roles:
+		frappe.throw(_("You are not permitted to send SMS"), frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
 def send_sms(receiver_list: str | list[str], msg: str, sender_name: str = "", success_msg: bool = True):
+	check_sms_permission()
+	return _send_sms(receiver_list, msg, sender_name, success_msg)
+
+
+def _send_sms(receiver_list: str | list[str], msg: str, sender_name: str = "", success_msg: bool = True):
 	send_sms_hook_methods = frappe.get_hooks("send_sms")
 	if send_sms_hook_methods:
 		return frappe.get_attr(send_sms_hook_methods[-1])(receiver_list, msg, sender_name, success_msg)
@@ -109,9 +126,14 @@ def send_via_gateway(arg):
 			args[d.parameter] = d.value
 
 	success_list = []
+	failed_list = []
 	for d in arg.get("receiver_list"):
 		args[ss.receiver_parameter] = d
-		status = send_request(ss.sms_gateway_url, args, headers, ss.use_post, use_json)
+		try:
+			status = send_request(ss.sms_gateway_url, args, headers, ss.use_post, use_json)
+		except frappe.ValidationError:
+			failed_list.append(d)
+			continue
 
 		if 200 <= status < 300:
 			success_list.append(d)
@@ -121,6 +143,12 @@ def send_via_gateway(arg):
 		create_sms_log(args, success_list)
 		if arg.get("success_msg"):
 			frappe.msgprint(_("SMS sent successfully"))
+
+	if failed_list:
+		failed_msg = _("SMS could not be sent to {0}").format(", ".join(failed_list))
+		if not success_list:
+			frappe.throw(failed_msg)
+		frappe.msgprint(failed_msg, indicator="red")
 
 
 def get_headers(sms_settings=None):
@@ -149,11 +177,20 @@ def send_request(gateway_url, params, headers=None, use_post=False, use_json=Fal
 	else:
 		kwargs["params"] = params
 
-	if use_post:
-		response = requests.post(gateway_url, **kwargs)
-	else:
-		response = requests.get(gateway_url, **kwargs)
-	response.raise_for_status()
+	try:
+		if use_post:
+			response = requests.post(gateway_url, **kwargs)
+		else:
+			response = requests.get(gateway_url, **kwargs)
+		response.raise_for_status()
+	except requests.RequestException as e:
+		# the exception text carries the gateway URL, which can include credentials
+		status = getattr(e.response, "status_code", None)
+		frappe.log_error(
+			title="SMS gateway request failed",
+			message=f"{type(e).__name__} (status {status})\n{getattr(e.response, 'text', '')[:1000]}",
+		)
+		raise frappe.ValidationError(_("SMS gateway request failed")) from None
 	return response.status_code
 
 

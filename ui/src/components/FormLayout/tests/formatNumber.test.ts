@@ -7,6 +7,7 @@ import {
   formatNumber,
   getCurrencySymbol,
   getNumberFormatInfo,
+  parseLongInt,
 } from "../formatNumber";
 
 describe("getNumberFormatInfo", () => {
@@ -140,6 +141,40 @@ describe("flt", () => {
   });
 });
 
+describe("rounding correction", () => {
+  it("does not inflate exactly representable values", () => {
+    const roundingMethod = "Commercial Rounding";
+    expect(flt(9750000.0, { precision: 9, roundingMethod })).toBe(9750000);
+    expect(flt(6500000.0, { precision: 9, roundingMethod })).toBe(6500000);
+    expect(flt(26509905246072.0, { precision: 2, roundingMethod })).toBe(
+      26509905246072
+    );
+    expect(
+      flt(26509905246072.01, {
+        precision: 2,
+        roundingMethod: "Banker's Rounding",
+      })
+    ).toBe(26509905246072.01);
+  });
+
+  it("breaks representable ties away from zero for Commercial Rounding", () => {
+    // Past 2**50 floats are spaced 0.25 apart, so a .5 tie is exactly representable.
+    const roundingMethod = "Commercial Rounding";
+    expect(flt(2 ** 50 + 0.5, { precision: 0, roundingMethod })).toBe(
+      2 ** 50 + 1
+    );
+    expect(flt(-(2 ** 50) - 0.5, { precision: 0, roundingMethod })).toBe(
+      -(2 ** 50) - 1
+    );
+  });
+
+  it("still corrects representation error below the rounding step", () => {
+    expect(flt(2.675, { precision: 2, roundingMethod: "Commercial Rounding" })).toBe(
+      2.68
+    );
+  });
+});
+
 describe("formatField", () => {
   it("formats Int as a plain integer — no grouping, no decimals (matches Frappe cint)", () => {
     expect(formatField(1234.7, { fieldtype: "Int" })).toBe("1234");
@@ -148,6 +183,17 @@ describe("formatField", () => {
     expect(
       formatField(1234567, { fieldtype: "Int", numberFormat: "#.###,##" })
     ).toBe("1234567");
+  });
+
+  it("formats Long Int as a plain integer and keeps every digit past 2^53", () => {
+    expect(formatField(1234567, { fieldtype: "Long Int" })).toBe("1234567");
+    expect(formatField(1234.7, { fieldtype: "Long Int" })).toBe("1234");
+    expect(formatField("9007199254740993", { fieldtype: "Long Int" })).toBe(
+      "9007199254740993"
+    );
+    expect(formatField("-9223372036854775808", { fieldtype: "Long Int" })).toBe(
+      "-9223372036854775808"
+    );
   });
 
   it("formats Float with derived/explicit precision", () => {
@@ -194,5 +240,27 @@ describe("formatField", () => {
 describe("DEFAULT_NUMBER_FORMAT", () => {
   it("is Frappe’s default", () => {
     expect(DEFAULT_NUMBER_FORMAT).toBe("#,###.##");
+  });
+});
+
+describe("parseLongInt", () => {
+  it("returns a number while the value is a safe integer", () => {
+    expect(parseLongInt("1,234")).toBe(1234);
+    expect(parseLongInt("-0012")).toBe(-12);
+    expect(parseLongInt("12.9")).toBe(12);
+    expect(parseLongInt("")).toBe(0);
+    expect(parseLongInt(42)).toBe(42);
+  });
+
+  it("returns the digit string past Number.MAX_SAFE_INTEGER", () => {
+    expect(parseLongInt("9007199254740993")).toBe("9007199254740993");
+    expect(parseLongInt("+9007199254740993")).toBe("9007199254740993");
+    expect(parseLongInt("9,223,372,036,854,775,807")).toBe(
+      "9223372036854775807"
+    );
+  });
+
+  it("reads the site's group separator", () => {
+    expect(parseLongInt("1.234.567", "#.###,##")).toBe(1234567);
   });
 });

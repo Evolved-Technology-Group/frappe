@@ -12,13 +12,13 @@
 
 {% block page_content %}
 {% if not doctype %}
-    <div>Welcome to the Portal<div>
+    <div>{{ _("Welcome to the Portal") }}</div>
 {% else %}
     {% if introduction %}
         <p>{{ introduction }}</p>
     {% endif %}
 
-    {% include list_template %}
+    {% include list_template or "templates/includes/list/list.html" %}
 
     {% if list_footer %}
         {{ list_footer }}

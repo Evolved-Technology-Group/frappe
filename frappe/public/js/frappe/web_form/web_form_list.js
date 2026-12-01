@@ -35,8 +35,12 @@ export default class WebFormList {
 		let filter_area = $(".web-list-filters");
 
 		frappe
-			.call("frappe.website.doctype.web_form.web_form.get_web_form_filters", {
-				web_form_name: this.web_form_name,
+			.call({
+				method: "frappe.website.doctype.web_form.web_form.get_web_form_filters",
+				args: {
+					web_form_name: this.web_form_name,
+				},
+				type: "GET",
 			})
 			.then((response) => {
 				let fields = response.message;
@@ -46,7 +50,7 @@ export default class WebFormList {
 						field.fieldtype = "Data";
 					}
 
-					if (["Table", "Signature"].includes(field.fieldtype)) {
+					if (["Table", "Table MultiSelect", "Signature"].includes(field.fieldtype)) {
 						return;
 					}
 
@@ -350,7 +354,7 @@ export default class WebFormList {
 
 		const key = frappe.web_form_doc.web_form_request_key;
 		const query = key ? `?web_form_request_key=${encodeURIComponent(key)}` : "";
-		window.location.href = path + "/" + name + query;
+		window.location.href = path + "/" + encodeURIComponent(name) + query;
 	}
 
 	get_selected() {

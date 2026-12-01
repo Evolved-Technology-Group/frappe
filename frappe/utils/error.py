@@ -1,9 +1,8 @@
 # Copyright (c) 2015, Maxwell Morais and contributors
 # License: MIT. See LICENSE
 
-import functools
 import hashlib
-import inspect
+import os
 import re
 import sys
 import traceback as traceback_module
@@ -44,7 +43,6 @@ def log_error(
 ) -> "ErrorLog":
 	"""Log error to Error Log"""
 	from frappe.monitor import get_trace_id
-	from frappe.utils.sentry import capture_exception
 
 	# Parameter ALERT:
 	# the title and message may be swapped
@@ -85,13 +83,30 @@ def log_error(
 		fingerprint=fingerprint,
 	)
 
-	if frappe.flags.read_only or defer_insert:
-		error_log.deferred_insert()
-	else:
-		error_log.insert(ignore_permissions=True)
+	try:
+		if frappe.flags.read_only or defer_insert or frappe.db.in_read_only_transaction:
+			error_log.deferred_insert()
+		else:
+			error_log.insert(ignore_permissions=True)
+	except Exception:
+		# `log_error` must never raise. It is called from exception handlers throughout the
+		# framework -- `frappe.email.doctype.email_queue` calls it mid-send, `notification`
+		# calls it while dispatching -- so anything that escapes here turns a handled error
+		# into an unhandled one and aborts work that has nothing to do with logging.
+		#
+		# Narrowing this to contention was tried and reverted: it broke email sending, where
+		# a failed log write after a successful send stopped the remaining mails.
+		#
+		# The failure is not hidden. `exc_info=True` records the full traceback in the site's
+		# log file, which is the one sink that cannot itself be unavailable.
+		frappe.logger().error(f"Failed to write Error Log: {title}", exc_info=True)
+		return None
 
 	# Capture exception data if telemetry is enabled
-	capture_exception(message=f"{title}\n{traceback}")
+	if os.getenv("FRAPPE_SENTRY_DSN"):
+		from frappe.utils.sentry import capture_exception
+
+		capture_exception(message=f"{title}\n{traceback}")
 
 	return error_log
 
@@ -170,60 +185,6 @@ def log_error_snapshot(exception: Exception):
 		add_data_to_monitor(exception=exception.__class__.__name__)
 	except Exception as e:
 		logger.error(f"Could not take error snapshot: {e}", exc_info=True)
-
-
-def get_default_args(func):
-	"""Get default arguments of a function from its signature."""
-	signature = inspect.signature(func)
-	return {k: v.default for k, v in signature.parameters.items() if v.default is not inspect.Parameter.empty}
-
-
-def raise_error_on_no_output(error_message, error_type=None, keep_quiet=None):
-	"""Decorate any function to throw error incase of missing output.
-
-	:param error_message: error message to raise
-	:param error_type: type of error to raise
-	:param keep_quiet: control error raising with external factor.
-	:type error_message: str
-	:type error_type: Exception Class
-	:type keep_quiet: function
-
-	---
-	Example:
-
-	```py
-	@raise_error_on_no_output("Ingredients are missing")
-	def get_ingredients(_raise_error=1):
-	    return
-
-
-	# this will raise an Exception with message "Ingredients are missing"
-	ingredients = get_ingredients()
-	```
-
-	---
-
-	TODO: Remove keep_quiet flag after testing and fixing sendmail flow.
-	"""
-
-	def decorator_raise_error_on_no_output(func):
-		@functools.wraps(func)
-		def wrapper_raise_error_on_no_output(*args, **kwargs):
-			response = func(*args, **kwargs)
-			if callable(keep_quiet) and keep_quiet():
-				return response
-
-			default_kwargs = get_default_args(func)
-			default_raise_error = default_kwargs.get("_raise_error")
-			raise_error = kwargs.get("_raise_error") if "_raise_error" in kwargs else default_raise_error
-
-			if (not response) and raise_error:
-				frappe.throw(error_message, error_type or Exception)
-			return response
-
-		return wrapper_raise_error_on_no_output
-
-	return decorator_raise_error_on_no_output
 
 
 def guess_exception_source(exception: str) -> str | None:

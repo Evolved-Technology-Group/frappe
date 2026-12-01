@@ -8,11 +8,8 @@ from math import ceil
 from typing import TYPE_CHECKING, TypedDict
 from zoneinfo import ZoneInfo
 
-import google.oauth2.credentials
 import requests
 from dateutil import parser
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
 
 import frappe
 from frappe import _, _lt
@@ -22,6 +19,7 @@ from frappe.utils import (
 	add_days,
 	add_to_date,
 	get_datetime,
+	get_email_address,
 	get_request_site_address,
 	get_system_timezone,
 	get_weekdays,
@@ -153,7 +151,7 @@ def authorize_access(g_calendar: str, reauthorize: bool = False):
 
 	redirect_uri = (
 		f"{get_request_site_address(full_address=True)}"
-		f"?cmd={google_callback.__module__}.{google_callback.__qualname__}"
+		f"/api/method/{google_callback.__module__}.{google_callback.__qualname__}"
 	)
 
 	if not google_calendar.authorization_code or reauthorize:
@@ -221,6 +219,9 @@ def sync(g_calendar: str | None = None):
 
 def get_google_calendar_object(g_calendar):
 	"""Return an object of Google Calendar along with Google Calendar doc."""
+	import google.oauth2.credentials
+	from googleapiclient.discovery import build
+
 	google_settings = frappe.get_cached_doc("Google Settings")
 	account: GoogleCalendar = frappe.get_doc("Google Calendar", g_calendar)
 
@@ -246,6 +247,8 @@ def check_google_calendar(account: GoogleCalendar, google_calendar):
 	Checks if Google Calendar is present with the specified name.
 	If not, creates one.
 	"""
+	from googleapiclient.errors import HttpError
+
 	if account.google_calendar_id:
 		try:
 			return google_calendar.calendars().get(calendarId=account.google_calendar_id).execute()
@@ -280,6 +283,8 @@ def sync_events_from_google_calendar(g_calendar, method=None):
 	nextSyncToken is returned at the very last page
 	https://developers.google.com/calendar/v3/sync
 	"""
+	from googleapiclient.errors import HttpError
+
 	google_calendar, account = get_google_calendar_object(g_calendar)
 
 	if not account.pull_from_google_calendar:
@@ -407,7 +412,12 @@ def update_participants_in_event(calendar_event: "Event", google_event: dict):
 		attendee["email"] for attendee in google_event.get("attendees", []) if not attendee.get("self")
 	]
 	in_system_participants = frappe.get_all(
-		"User", filters={"email": ("in", google_event_participants)}, pluck="email"
+		"User",
+		filters={
+			"email": ("in", [email.lower() for email in google_event_participants]),
+			"name": ("!=", "Guest"),
+		},
+		pluck="name",
 	)
 
 	existing_calendar_participants = [
@@ -444,6 +454,8 @@ def insert_event_in_google_calendar(doc, method=None):
 	"""
 	Insert Events in Google Calendar if sync_with_google_calendar is checked.
 	"""
+	from googleapiclient.errors import HttpError
+
 	if (
 		not doc.sync_with_google_calendar
 		or doc.pulled_from_google_calendar
@@ -506,6 +518,8 @@ def update_event_in_google_calendar(doc, method=None):
 	"""
 	Updates Events in Google Calendar if any existing event is modified in Frappe Calendar
 	"""
+	from googleapiclient.errors import HttpError
+
 	# Workaround to avoid triggering updation when Event is being inserted since
 	# creation and modified are same when inserting doc
 	if (
@@ -590,6 +604,7 @@ def delete_event_from_google_calendar(doc, method=None):
 	"""
 	Delete Events from Google Calendar if Frappe Event is deleted.
 	"""
+	from googleapiclient.errors import HttpError
 
 	if not frappe.db.exists("Google Calendar", {"name": doc.google_calendar, "push_to_google_calendar": 1}):
 		return
@@ -801,7 +816,7 @@ def get_conference_data(doc):
 def get_attendees(doc):
 	"""Return a list of dicts with attendee emails, if available in event_participants table."""
 	attendees, email_not_found = [], []
-	owner = frappe.db.get_value("Google Calendar", doc.google_calendar, "user")
+	owner = get_email_address(frappe.db.get_value("Google Calendar", doc.google_calendar, "user"))
 
 	for participant in doc.event_participants:
 		p_email = participant.get("email")

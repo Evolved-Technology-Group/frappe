@@ -1,5 +1,5 @@
 import Quill from "quill";
-import ImageResize from "frappe-quill-image-resize";
+import ImageResize from "./text_editor_image_resize";
 import MagicUrl from "quill-magic-url";
 
 Quill.register("modules/imageResize", ImageResize);
@@ -123,7 +123,11 @@ class MyImage extends Image {
 		return {
 			align: node.align,
 			style: node.style.cssText,
-			src: node.src,
+			// node.src is the resolved (always-absolute) property; getAttribute returns the
+			// attribute as written. Using node.src here bakes the current site's host into the
+			// image src on every paste/drag-drop/resize (any Quill value->create round trip),
+			// turning a relative /private/files/... URL permanently into an absolute one.
+			src: node.getAttribute("src"),
 		};
 	}
 }
@@ -275,6 +279,26 @@ frappe.ui.form.ControlTextEditor = class ControlTextEditor extends frappe.ui.for
 					sprite_icon("a-large-small", 'class="ql-label-icon"')
 				);
 			});
+
+		// table picker: menu items ride the same data-label channel; the
+		// visible label rides data-title instead, since selectItem copies the
+		// clicked item's data-label onto the label
+		const table_labels = {
+			"insert-table": __("Insert Table"),
+			"insert-row-above": __("Insert Row Above"),
+			"insert-row-below": __("Insert Row Below"),
+			"insert-column-right": __("Insert Column Right"),
+			"insert-column-left": __("Insert Column Left"),
+			"delete-row": __("Delete Row"),
+			"delete-column": __("Delete Column"),
+			"delete-table": __("Delete Table"),
+		};
+		toolbar.container.querySelectorAll(".ql-table .ql-picker-item").forEach((item) => {
+			item.setAttribute("data-label", table_labels[item.dataset.value]);
+		});
+		toolbar.container
+			.querySelector(".ql-table .ql-picker-label")
+			?.setAttribute("data-title", __("Table"));
 	}
 
 	add_toolbar_tooltips(toolbar) {
@@ -376,20 +400,6 @@ frappe.ui.form.ControlTextEditor = class ControlTextEditor extends frappe.ui.for
 			e.stopPropagation();
 		});
 
-		const imageResizeModule = this.quill.getModule("imageResize");
-		if (imageResizeModule) {
-			imageResizeModule.checkImage = (evt) => {
-				if (imageResizeModule.img) {
-					// Delete / Backspace key pressed
-					if (evt.keyCode == 46 || evt.keyCode == 8) {
-						const blot = Quill.find(imageResizeModule.img);
-						if (blot) blot.deleteAt(0);
-					}
-					imageResizeModule.hide();
-				}
-			};
-		}
-
 		// font size dropdown
 		let $font_size_label = this.$wrapper.find(".ql-size .ql-picker-label:first");
 		let $default_font_size = this.$wrapper.find(".ql-size .ql-picker-item:first");
@@ -414,7 +424,11 @@ frappe.ui.form.ControlTextEditor = class ControlTextEditor extends frappe.ui.for
 					: this.get_toolbar_options(),
 				table: true,
 				imageResize: {},
-				magicUrl: true,
+				magicUrl: {
+					globalRegularExpression: /(https?:\/\/|www\.)[\w.-]+\.[\w.-]+([/?#]\S*)?/gi,
+					urlRegularExpression: /(https?:\/\/|www\.)[\w.-]+\.[\w.-]+([/?#]\S*)?/i,
+					normalizeUrlOptions: { stripWWW: false, removeTrailingSlash: false },
+				},
 				mention: this.get_mention_options(),
 				keyboard: {
 					bindings: this.get_keyboard_bindings(),
